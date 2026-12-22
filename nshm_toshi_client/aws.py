@@ -26,6 +26,7 @@ Typical usage::
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -50,7 +51,35 @@ __all__ = [
     'ConfigIncompleteError',
     'IdentityPoolError',
     'get_aws_session',
+    'unsigned_cognito_client',
 ]
+
+
+def unsigned_cognito_client(boto3_mod, service_name: str, region: str):
+    """Create a boto3 client for an unauthenticated Cognito API.
+
+    ``boto3.client`` builds a default Session that resolves ``AWS_PROFILE``
+    even though these Cognito calls need no IAM credentials.  When
+    ``AWS_PROFILE`` names a profile that is missing from ``~/.aws/config``
+    (for example a profile that exists only in ``~/.aws/credentials``), that
+    lookup raises ``ProfileNotFound``.  Sign with ``UNSIGNED`` and hide
+    ``AWS_PROFILE`` while the client is created so the ambient profile cannot
+    break an unauthenticated call.
+    """
+    from botocore import UNSIGNED
+    from botocore.client import Config
+
+    saved_profile = os.environ.pop('AWS_PROFILE', None)
+    try:
+        return boto3_mod.client(
+            service_name,
+            region_name=region,
+            config=Config(signature_version=UNSIGNED),
+        )
+    finally:
+        if saved_profile is not None:
+            os.environ['AWS_PROFILE'] = saved_profile
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -93,7 +122,7 @@ def get_aws_session() -> boto3.Session:
 
     # 3. Exchange id_token for STS credentials via Cognito Identity Pool.
     logins = {f'cognito-idp.{region}.amazonaws.com/{user_pool_id}': id_token}
-    cognito_identity = _boto3.client('cognito-identity', region_name=region)
+    cognito_identity = unsigned_cognito_client(_boto3, 'cognito-identity', region)
     try:
         get_id_resp = cognito_identity.get_id(IdentityPoolId=identity_pool_id, Logins=logins)
         creds_resp = cognito_identity.get_credentials_for_identity(IdentityId=get_id_resp['IdentityId'], Logins=logins)

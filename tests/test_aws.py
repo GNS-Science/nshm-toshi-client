@@ -1,6 +1,8 @@
 """Tests for nshm_toshi_client.aws — get_aws_session() and typed exceptions."""
 
 import json
+import os
+import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -13,6 +15,7 @@ from nshm_toshi_client.aws import (
     NoCredentialsError,
     RefreshFailedError,
     get_aws_session,
+    unsigned_cognito_client,
 )
 
 from .test_credential_auth import _make_jwt
@@ -210,6 +213,54 @@ class TestGetAwsSessionIdentityPoolError(unittest.TestCase):
         ):
             with self.assertRaises(IdentityPoolError):
                 get_aws_session()
+
+
+def _assert_unsigned_config(testcase, config):
+    testcase.assertEqual(config.signature_version, botocore.UNSIGNED)
+
+
+class TestUnsignedCognitoClient(unittest.TestCase):
+    def test_real_boto3_with_profile_missing_from_config(self):
+        import boto3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = os.path.join(tmp, 'config')
+            credentials_path = os.path.join(tmp, 'credentials')
+            with open(config_path, 'w') as f:
+                f.write('[default]\nregion = us-east-1\n')
+            with open(credentials_path, 'w') as f:
+                f.write('[toshi_batch_devops]\naws_access_key_id = AKIAFAKE\naws_secret_access_key = fake\n')
+
+            env = {
+                'AWS_PROFILE': 'does_not_exist',
+                'AWS_CONFIG_FILE': config_path,
+                'AWS_SHARED_CREDENTIALS_FILE': credentials_path,
+            }
+            with patch.dict(os.environ, env):
+                client = unsigned_cognito_client(boto3, 'cognito-idp', 'ap-southeast-2')
+                self.assertEqual(os.environ.get('AWS_PROFILE'), 'does_not_exist')
+
+        self.assertEqual(client.meta.service_model.service_name, 'cognito-idp')
+        self.assertIsNone(client._request_signer._credentials)
+        _assert_unsigned_config(self, client._client_config)
+
+    def test_get_aws_session_passes_unsigned_config(self):
+        valid_id_token = _make_jwt({"exp": time.time() + 3600})
+        creds = {"access_token": _make_jwt({"exp": time.time() + 3600}), "id_token": valid_id_token}
+        mock_ci = _make_cognito_identity_mock()
+        mock_boto3 = _make_boto3_mock(mock_ci)
+
+        with (
+            patch('nshm_toshi_client.config.load_cognito_config', return_value=_FULL_CONFIG),
+            patch('nshm_toshi_client.auth.load_credentials', return_value=creds),
+            patch.dict('sys.modules', {'boto3': mock_boto3}),
+        ):
+            get_aws_session()
+
+        mock_boto3.client.assert_called_once()
+        args, kwargs = mock_boto3.client.call_args
+        self.assertEqual(args[0], 'cognito-identity')
+        _assert_unsigned_config(self, kwargs['config'])
 
 
 class TestExceptionHierarchy(unittest.TestCase):
