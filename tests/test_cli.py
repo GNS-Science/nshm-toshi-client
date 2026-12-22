@@ -1,12 +1,14 @@
 """Tests for the toshi-auth CLI commands."""
 
 import json
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import botocore
 from click.testing import CliRunner
 
 from nshm_toshi_client.cli import (
@@ -379,6 +381,51 @@ class TestRefreshToken(unittest.TestCase):
             AuthParameters={'REFRESH_TOKEN': 'old_refresh_tok'},
             ClientId='scientist_id',
         )
+
+
+class TestUnsignedCognitoClient(unittest.TestCase):
+    def _assert_unsigned_client(self, mock_boto3, service):
+        mock_boto3.client.assert_called_once()
+        args, kwargs = mock_boto3.client.call_args
+        self.assertEqual(args[0], service)
+        self.assertEqual(kwargs['region_name'], 'ap-southeast-2')
+        config = kwargs['config']
+        self.assertEqual(config.signature_version, botocore.UNSIGNED)
+
+    def test_password_flow_uses_unsigned_client_and_restores_aws_profile(self):
+        mock_cognito = MagicMock()
+        mock_cognito.exceptions.NotAuthorizedException = type('NotAuthorizedException', (Exception,), {})
+        mock_cognito.exceptions.UserNotFoundException = type('UserNotFoundException', (Exception,), {})
+        mock_cognito.initiate_auth.return_value = {
+            'AuthenticationResult': {'AccessToken': 'a', 'IdToken': 'i', 'RefreshToken': 'r', 'ExpiresIn': 60}
+        }
+        mock_boto3 = _mock_boto3_with_cognito(mock_cognito)
+
+        with (
+            patch.dict('sys.modules', {'boto3': mock_boto3}),
+            patch.dict(os.environ, {'AWS_PROFILE': 'does_not_exist'}),
+            patch('nshm_toshi_client.cli.click.prompt', side_effect=['user@example.com', 'pw']),
+        ):
+            password_flow_login(FAKE_CONFIG)
+            self.assertEqual(os.environ.get('AWS_PROFILE'), 'does_not_exist')
+
+        self._assert_unsigned_client(mock_boto3, 'cognito-idp')
+
+    def test_refresh_token_uses_unsigned_client_and_restores_aws_profile(self):
+        mock_cognito = MagicMock()
+        mock_cognito.initiate_auth.return_value = {
+            'AuthenticationResult': {'AccessToken': 'a', 'IdToken': 'i', 'ExpiresIn': 60}
+        }
+        mock_boto3 = _mock_boto3_with_cognito(mock_cognito)
+
+        with (
+            patch.dict('sys.modules', {'boto3': mock_boto3}),
+            patch.dict(os.environ, {'AWS_PROFILE': 'does_not_exist'}),
+        ):
+            refresh_token(FAKE_CONFIG, 'old_refresh_tok')
+            self.assertEqual(os.environ.get('AWS_PROFILE'), 'does_not_exist')
+
+        self._assert_unsigned_client(mock_boto3, 'cognito-idp')
 
 
 # ---------------------------------------------------------------------------

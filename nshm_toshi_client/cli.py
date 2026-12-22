@@ -52,6 +52,7 @@ from nshm_toshi_client.aws import (
     NoCredentialsError,
     RefreshFailedError,
     get_aws_session,
+    unsigned_cognito_client,
 )
 
 try:
@@ -145,7 +146,7 @@ def password_flow_login(config: dict) -> dict:
     email = click.prompt('Email')
     password = click.prompt('Password', hide_input=True)
 
-    cognito = boto3.client('cognito-idp', region_name=region)
+    cognito = unsigned_cognito_client(boto3, 'cognito-idp', region)
     try:
         resp = cognito.initiate_auth(
             AuthFlow='USER_PASSWORD_AUTH',
@@ -179,7 +180,7 @@ def refresh_token(config: dict, refresh_tok: str) -> dict:
     region = config['region']
     client_id = config['scientist_client_id']
 
-    cognito = boto3.client('cognito-idp', region_name=region)
+    cognito = unsigned_cognito_client(boto3, 'cognito-idp', region)
     resp = cognito.initiate_auth(
         AuthFlow='REFRESH_TOKEN_AUTH',
         AuthParameters={'REFRESH_TOKEN': refresh_tok},
